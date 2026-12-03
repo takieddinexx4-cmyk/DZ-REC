@@ -1,0 +1,87 @@
+name: Build DZ REC Android APKs
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Unzip & Build DZ REC (Release + Debug)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-unpack ZIP archive if present
+        run: |
+          if [ ! -f "settings.gradle.kts" ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: No settings.gradle.kts and no .zip archive found!"
+              exit 1
+            fi
+            echo "Found archive: $ZIP_FILE — extracting automatically..."
+            unzip -o "$ZIP_FILE" -d ./extracted_project
+            if [ -f "./extracted_project/settings.gradle.kts" ]; then
+              cp -r ./extracted_project/. .
+            else
+              SUBDIR=$(find ./extracted_project -maxdepth 2 -name "settings.gradle.kts" -exec dirname {} \; | head -n 1)
+              if [ -z "$SUBDIR" ]; then
+                echo "ERROR: settings.gradle.kts not found inside $ZIP_FILE"
+                exit 1
+              fi
+              cp -r "$SUBDIR"/. .
+            fi
+            rm -rf ./extracted_project
+          fi
+          ls -la
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Prepare Release Keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/dzrec-release.jks" \
+            -storetype PKCS12 \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -alias dzrec \
+            -storepass dzrec2026 \
+            -keypass dzrec2026 \
+            -dname "CN=DZ REC, OU=Mobile, O=DZ REC, L=Biskra, C=DZ"
+
+      - name: Build Debug & Signed Release APKs
+        env:
+          DZREC_KEYSTORE_PATH: ${{ runner.temp }}/dzrec-release.jks
+          DZREC_KEYSTORE_PASSWORD: dzrec2026
+          DZREC_KEY_ALIAS: dzrec
+          DZREC_KEY_PASSWORD: dzrec2026
+        run: |
+          gradle assembleDebug assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p release_apks
+          cp app/build/outputs/apk/debug/*.apk release_apks/DZ_REC_Debug.apk
+          cp app/build/outputs/apk/release/*.apk release_apks/DZ_REC_Release_Signed.apk
+          ls -lh release_apks
+
+      - name: Upload DZ REC APKs (Release + Debug)
+        uses: actions/upload-artifact@v4
+        with:
+          name: DZ_REC_APKs
+          path: release_apks/*.apk
+          retention-days: 30
